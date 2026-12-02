@@ -163,6 +163,12 @@ describe('Static Editorial Team plugin', function() {
 		cy.visit(pageUrl('about/' + op) + '?reload=' + Date.now(), {headers: {Cookie: 'OJSSID=cypress' + Date.now()}});
 	};
 
+	// The first requests to a new server of the CI build its caches and may run its scheduled
+	// tasks, which keeps it busy for more than a minute: wait for that once, before the tests.
+	before(function() {
+		cy.request({url: pageUrl(''), timeout: 180000, failOnStatusCode: false});
+	});
+
 	it('Enables the plugin', function() {
 		login(adminUser, adminPassword);
 		openPluginsTab();

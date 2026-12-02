@@ -32,6 +32,9 @@ class StaticEditorialTeamPlugin extends GenericPlugin
     /** Core template of the editorial history page. */
     public const HISTORY_TEMPLATE = 'frontend/pages/editorialHistory.tpl';
 
+    /** Start of the id of the role the journal text takes the place of. */
+    public const MARKER = 'ojsbrStaticEditorialTeam';
+
     /** Identifier of the Settings > Journal > Editorial Team form. */
     public const MASTHEAD_FORM_ID = 'masthead';
 
@@ -74,7 +77,7 @@ class StaticEditorialTeamPlugin extends GenericPlugin
             return true;
         }
 
-        // Swap the front-end page templates before they are rendered.
+        // Adjust the Editorial Team and Editorial History pages of the theme before they are rendered.
         Hook::add('TemplateManager::display', $this->handleTemplateDisplay(...));
 
         // Relabel the settings field so it states where the text is published.
@@ -84,10 +87,14 @@ class StaticEditorialTeamPlugin extends GenericPlugin
     }
 
     /**
-     * Hook TemplateManager::display — replaces the core template with the
-     * plugin's own. Only the template name is changed (`$args[1]` is passed by
-     * reference), so headers, the session cookie and the compile id are still
-     * handled by the TemplateManager as usual.
+     * Hook TemplateManager::display — the page stays the one of the theme (or of the core, for
+     * the default theme and its children): Classic, Health Sciences, Bootstrap 3, Pragma and
+     * Immersion have their own Editorial Team and Editorial History pages, with their own layout,
+     * and the plugin only changes what those pages print. On the Editorial Team page the journal
+     * text takes the place of a role that is added to the listing for it (first or last, or alone
+     * in the static-only mode), so it lands where the theme puts its content; the history link and
+     * the reviewers are taken out of the output when the journal does not want them. On the
+     * Editorial History page the journal text is taken out of the output, when asked.
      *
      * @param array $args [$templateMgr, &$template, &$output]
      */
@@ -111,8 +118,9 @@ class StaticEditorialTeamPlugin extends GenericPlugin
 
         if ($template === self::HISTORY_TEMPLATE) {
             // The text moved to the Editorial Team page; do not repeat it here.
-            if ($this->getHideOnHistoryPage($contextId)) {
-                $args[1] = $this->getTemplateResource('frontend/editorialHistory.tpl');
+            $text = $this->contentFor($context);
+            if ($this->getHideOnHistoryPage($contextId) && trim($text) !== '') {
+                $templateMgr->registerFilter('output', fn (string $output): string => $this->removeHistoryText($output, $text), 'staticEditorialTeamHistory');
             }
             return Hook::CONTINUE;
         }
@@ -120,20 +128,137 @@ class StaticEditorialTeamPlugin extends GenericPlugin
         $mode = $this->getMode($contextId);
         $templateMgr->addStyleSheet(
             'staticEditorialTeam',
-            Application::get()->getRequest()->getBaseUrl() . '/' . $this->getPluginPath() . '/css/editorialTeam.css?v=1.0.4.0',
+            Application::get()->getRequest()->getBaseUrl() . '/' . $this->getPluginPath() . '/css/editorialTeam.css?v=5.0.1.0',
             ['contexts' => 'frontend']
         );
+
+        // The journal text, rendered before the page so that the page's own output filter
+        // (registered below) does not run on it.
+        $templateMgr->assign('staticEditorialTeamContent', $this->purify($this->contentFor($context)));
+        $text = (string) $templateMgr->fetch($this->getTemplateResource('frontend/editorialTeamText.tpl'));
+
+        // The role that the theme prints, as it prints every role, where the text goes.
+        $marker = self::MARKER . bin2hex(random_bytes(8));
+        $roles = $mode === self::MODE_STATIC_ONLY ? [] : $this->rolesOf($templateMgr->getTemplateVars('mastheadRoles'));
+        $markerRole = new class ($marker) {
+            public function __construct(public string $id)
+            {
+            }
+
+            public function getLocalizedData($key, $locale = null)
+            {
+                return $this->id;
+            }
+
+            public function getData($key, $locale = null)
+            {
+                return $this->id;
+            }
+        };
+        $roles = $mode === self::MODE_STATIC_LAST ? $roles + [$marker => $markerRole] : [$marker => $markerRole] + $roles;
+        $users = (array) ($templateMgr->getTemplateVars('mastheadUsers') ?? []);
+        $users[$marker] = [];
+
+        $showReviewers = $this->getShowReviewers($contextId);
         $templateMgr->assign([
-            'staticEditorialTeamContent' => $this->purify($this->contentFor($context)),
-            'staticEditorialTeamMode' => $mode,
-            'staticEditorialTeamShowRoles' => $mode !== self::MODE_STATIC_ONLY,
-            'staticEditorialTeamStaticFirst' => $mode !== self::MODE_STATIC_LAST,
-            'staticEditorialTeamShowReviewers' => $this->getShowReviewers($contextId),
-            'staticEditorialTeamShowHistoryLink' => $this->getShowHistoryLink($contextId),
+            'mastheadRoles' => collect($roles),
+            'mastheadUsers' => $users,
         ]);
-        $args[1] = $this->getTemplateResource('frontend/editorialTeam.tpl');
+        if (!$showReviewers) {
+            $templateMgr->assign('reviewers', collect());
+        }
+
+        $historyLink = $this->getShowHistoryLink($contextId)
+            ? null
+            : __('about.editorialMasthead.linkToEditorialHistory', ['url' => $this->historyUrl()]);
+        $reviewersTitle = $showReviewers ? null : __('common.editorialMasthead.peerReviewers');
+        $templateMgr->registerFilter(
+            'output',
+            fn (string $output): string => $this->filterMasthead($output, $marker, $text, $historyLink, $reviewersTitle),
+            'staticEditorialTeamMasthead'
+        );
 
         return Hook::CONTINUE;
+    }
+
+    /**
+     * The address of the Editorial History page, as the page links to it.
+     */
+    protected function historyUrl(): string
+    {
+        $request = Application::get()->getRequest();
+        return $request->getDispatcher()->url($request, Application::ROUTE_PAGE, null, 'about', 'editorialHistory');
+    }
+
+    /**
+     * The masthead roles as an array keyed by role id (the handler assigns a collection).
+     */
+    protected function rolesOf(mixed $roles): array
+    {
+        if ($roles instanceof \Illuminate\Support\Enumerable) {
+            return $roles->all();
+        }
+        if ($roles instanceof \Traversable) {
+            return iterator_to_array($roles, true);
+        }
+        return (array) ($roles ?? []);
+    }
+
+    /**
+     * The Editorial Team page as the theme printed it, with the journal text in place of the
+     * marker role, and without the history link or the reviewers when they are not wanted.
+     *
+     * @param ?string $historyLink The history link text as the page prints it, to take out; null keeps it
+     * @param ?string $reviewersTitle The title of the reviewers section, to take out; null keeps it
+     */
+    public function filterMasthead(string $output, string $marker, string $text, ?string $historyLink, ?string $reviewersTitle): string
+    {
+        // Taken out first, so that nothing in the journal text can be taken for them.
+        if ($historyLink !== null && $historyLink !== '') {
+            $count = 0;
+            $output = preg_replace('#<p\b[^>]*>\s*' . preg_quote($historyLink, '#') . '\s*</p>\s*#', '', $output, 1, $count);
+            if (!$count) {
+                $output = $this->replaceOnce($output, $historyLink, '');
+            }
+        }
+        if ($reviewersTitle !== null && $reviewersTitle !== '') {
+            // Themes that test the list with empty() print the title of an empty list.
+            $output = preg_replace('#(?:<hr\b[^>]*>\s*)?<h2\b[^>]*>\s*' . preg_quote($reviewersTitle, '#') . '\s*</h2>.*?</ul>\s*#s', '', $output, 1);
+        }
+
+        // The marker role: its title and its empty list, whatever tags the theme gives them.
+        $count = 0;
+        $output = preg_replace_callback(
+            '#<(h[1-6])\b[^>]*>\s*' . preg_quote($marker, '#') . '\s*</\1>\s*(?:<(ul|ol|div)\b[^>]*>\s*</\2>)?#',
+            fn (): string => $text,
+            $output,
+            1,
+            $count
+        );
+        if (!$count) {
+            $output = $this->replaceOnce($output, $marker, $text);
+        }
+        // A theme that also prints the role names elsewhere (a menu of the page) gets nothing there.
+        return str_replace($marker, '', $output);
+    }
+
+    /**
+     * The Editorial History page without the journal text, which the themes and the core print
+     * as it is stored (the last occurrence: the text closes the page).
+     */
+    public function removeHistoryText(string $output, string $text): string
+    {
+        $position = strrpos($output, $text);
+        return $position === false ? $output : substr_replace($output, '', $position, strlen($text));
+    }
+
+    /**
+     * The first occurrence of $search replaced.
+     */
+    protected function replaceOnce(string $subject, string $search, string $replace): string
+    {
+        $position = strpos($subject, $search);
+        return $position === false ? $subject : substr_replace($subject, $replace, $position, strlen($search));
     }
 
     /**

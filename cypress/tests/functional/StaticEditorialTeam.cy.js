@@ -195,7 +195,7 @@ describe('Static Editorial Team plugin', function() {
 		cy.get('.editorial_team_content').should('contain', marker);
 		cy.get('.editorial_team_content script').should('have.length', 0);
 		cy.window().its('ojsbrStaticTeamXss').should('be.undefined');
-		cy.get('.page_editorial_team h2').should('have.length', 0);
+		cy.get('.page_masthead h2').should('have.length', 0);
 
 		visitPage('editorialHistory');
 		cy.get('body').should('not.contain', marker);
@@ -208,7 +208,7 @@ describe('Static Editorial Team plugin', function() {
 		saveSettings({mode: 'staticLast', checks: {showReviewers: false, showHistoryLink: true, hideOnHistoryPage: false, relabelField: true}});
 
 		visitPage('editorialMasthead');
-		cy.get('.page_editorial_team > *').then(($children) => {
+		cy.get('.page_masthead > *').then(($children) => {
 			const content = $children.index($children.filter('.editorial_team_content'));
 			const firstRole = $children.index($children.filter('h2').first());
 			expect(content, 'the text is on the page').to.be.greaterThan(-1);
@@ -216,7 +216,7 @@ describe('Static Editorial Team plugin', function() {
 				expect(content, 'the text comes after the listing').to.be.greaterThan(firstRole);
 			}
 		});
-		cy.get('.page_editorial_team a[href*="editorialHistory"]').should('exist');
+		cy.get('.page_masthead a[href*="editorialHistory"]').should('exist');
 
 		visitPage('editorialHistory');
 		cy.get('body').should('contain', marker);
